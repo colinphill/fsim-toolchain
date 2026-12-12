@@ -2,12 +2,14 @@
 #
 # Verify the Linux-hosted cross toolchain: it compiles C++20 for
 # x86_64-w64-mingw32, its target runtimes are byte-identical to those of the
-# Windows-hosted toolchain, and fsim's LLVM overlay cross-builds against the
-# shipped libLLVM with RTTI. Programs run under Wine when it is installed.
+# Windows-hosted toolchain, fsim's LLVM overlay cross-builds against the
+# shipped libLLVM with RTTI, and the static LLVM package cross-links fsim's
+# components without libLLVM. Programs run under Wine when it is installed.
 #
 #   fsim/test-linux.sh DIST LINUX_NAME WINDOWS_NAME
 #
-# DIST holds LINUX_NAME.tar.xz, WINDOWS_NAME.zip and WINDOWS_NAME-llvm-dev.zip.
+# DIST holds LINUX_NAME.tar.xz, WINDOWS_NAME.zip, WINDOWS_NAME-llvm-dev.zip
+# and WINDOWS_NAME-llvm-static.zip.
 
 set -e
 
@@ -29,6 +31,7 @@ trap 'rm -rf "$WORK"' EXIT
 tar -C "$WORK" -Jxf "$DIST/$LINUX_NAME.tar.xz"
 unzip -q "$DIST/$WINDOWS_NAME.zip" -d "$WORK/windows"
 unzip -qo "$DIST/$WINDOWS_NAME-llvm-dev.zip" -d "$WORK/windows"
+unzip -qo "$DIST/$WINDOWS_NAME-llvm-static.zip" -d "$WORK/windows"
 ROOT="$WORK/$LINUX_NAME"
 WINDOWS="$WORK/windows/$WINDOWS_NAME"
 CXX="$ROOT/bin/x86_64-w64-mingw32-clang++"
@@ -160,6 +163,66 @@ cmake --build "$WORK/llvm-consumer-build" > "$WORK/build.log" \
 if [ -n "$WINE" ]; then
     output="$(run_windows "$WORK/llvm-consumer-build/llvm_consumer.exe" "$WINDOWS/bin")"
     echo "$output" | grep -q 'llvm=22\.1\.8 value=7 rtti=1' || fail "LLVM consumer printed: $output"
+fi
+
+# Cross-link the components fsim's code generator uses from the static
+# package: no libLLVM import, RTTI (the JIT is checked on Windows).
+STATIC_CONSUMER="$WORK/llvm-static-consumer"
+mkdir -p "$STATIC_CONSUMER"
+cat > "$STATIC_CONSUMER/CMakeLists.txt" <<'CMAKE'
+cmake_minimum_required(VERSION 3.20)
+project(llvm_static_consumer CXX)
+find_package(LLVM 22.1.8 EXACT CONFIG REQUIRED)
+if(TARGET LLVM)
+  message(FATAL_ERROR "the static LLVM package exports the shared LLVM target")
+endif()
+# The components fsim's code generator links.
+llvm_map_components_to_libnames(llvm_libs core executionengine native
+  nativecodegen object orcjit passes runtimedyld support targetparser)
+add_executable(llvm_static_consumer main.cpp)
+target_include_directories(llvm_static_consumer SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+target_compile_features(llvm_static_consumer PRIVATE cxx_std_17)
+target_link_libraries(llvm_static_consumer PRIVATE ${llvm_libs})
+CMAKE
+cat > "$STATIC_CONSUMER/main.cpp" <<'CPP'
+#include <llvm/Config/llvm-config.h>
+#include <llvm/ExecutionEngine/Orc/LLJIT.h>
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/LLVMContext.h>
+#include <llvm/IR/Type.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Support/raw_ostream.h>
+int main() {
+    llvm::InitializeNativeTarget();
+    llvm::InitializeNativeTargetAsmPrinter();
+    llvm::LLVMContext context;
+    auto* constant = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 7);
+    llvm::raw_ostream* stream = &llvm::outs();
+    auto* file = dynamic_cast<llvm::raw_fd_ostream*>(stream);
+    auto jit = llvm::orc::LLJITBuilder().create();
+    const bool jit_created = static_cast<bool>(jit);
+    if (!jit_created) {
+        llvm::consumeError(jit.takeError());
+    }
+    llvm::outs() << "llvm=" << LLVM_VERSION_STRING
+                 << " value=" << constant->getZExtValue()
+                 << " rtti=" << (file != nullptr) << " jit=" << jit_created << "\n";
+    return constant->getZExtValue() == 7 && file != nullptr ? 0 : 1;
+}
+CPP
+cmake -S "$STATIC_CONSUMER" -B "$WORK/llvm-static-consumer-build" -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE="$WORK/toolchain.cmake" \
+    -DLLVM_DIR="$WINDOWS/llvm-static/lib/cmake/llvm" > "$WORK/static-cmake.log" \
+    || { cat "$WORK/static-cmake.log"; fail "configuring the static LLVM consumer"; }
+cmake --build "$WORK/llvm-static-consumer-build" > "$WORK/static-build.log" \
+    || { cat "$WORK/static-build.log"; fail "building the static LLVM consumer"; }
+if "$ROOT/bin/llvm-readobj" --coff-imports \
+        "$WORK/llvm-static-consumer-build/llvm_static_consumer.exe" | grep -q libLLVM; then
+    fail "the static LLVM consumer imports libLLVM"
+fi
+if [ -n "$WINE" ]; then
+    output="$(run_windows "$WORK/llvm-static-consumer-build/llvm_static_consumer.exe" "$TARGET_BIN")"
+    echo "$output" | grep -q 'llvm=22\.1\.8 value=7 rtti=1' || fail "static LLVM consumer printed: $output"
 fi
 
 echo "fsim Linux cross toolchain tests passed: $LINUX_NAME"

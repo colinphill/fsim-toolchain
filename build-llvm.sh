@@ -67,6 +67,9 @@ while [ $# -gt 0 ]; do
     --with-llvm-dev=*)
         LLVM_DEV="${1#*=}"
         ;;
+    --with-llvm-static=*)
+        LLVM_STATIC="${1#*=}"
+        ;;
     --disable-lldb)
         unset LLDB
         ;;
@@ -111,7 +114,7 @@ done
 BUILDDIR="$BUILDDIR$ASSERTSSUFFIX"
 if [ -z "$CHECKOUT_ONLY" ]; then
     if [ -z "$PREFIX" ]; then
-        echo $0 [--enable-asserts] [--with-clang] [--use-linker=linker] [--thinlto] [--lto] [--instrumented[=type]] [--pgo[=profile]] [--disable-dylib] [--full-llvm] [--with-python] [--with-llvm-dev=dir] [--disable-lldb] [--disable-clang-tools-extra] [--host=triple] [--no-llvm-tool-reuse] [--macos-native-tools] dest
+        echo $0 [--enable-asserts] [--with-clang] [--use-linker=linker] [--thinlto] [--lto] [--instrumented[=type]] [--pgo[=profile]] [--disable-dylib] [--full-llvm] [--with-python] [--with-llvm-dev=dir] [--with-llvm-static=dir] [--disable-lldb] [--disable-clang-tools-extra] [--host=triple] [--no-llvm-tool-reuse] [--macos-native-tools] dest
         exit 1
     fi
 
@@ -122,6 +125,10 @@ if [ -z "$CHECKOUT_ONLY" ]; then
     if [ -n "$LLVM_DEV" ]; then
         mkdir -p "$LLVM_DEV"
         LLVM_DEV="$(cd "$LLVM_DEV" && pwd)"
+    fi
+    if [ -n "$LLVM_STATIC" ]; then
+        mkdir -p "$LLVM_STATIC"
+        LLVM_STATIC="$(cd "$LLVM_STATIC" && pwd)"
     fi
 fi
 
@@ -445,5 +452,45 @@ else
         # package overlays it with headers, the import library and CMake files.
         rm -rf "$LLVM_DEV/bin"
         cp ../LICENSE.TXT "$LLVM_DEV"
+    fi
+
+    if [ -n "$LLVM_STATIC" ]; then
+        # fsim: the static libraries of the LLVM components fsim's code
+        # generator links (and their dependencies), so it can link only
+        # those instead of loading libLLVM. A second, LLVM-only build:
+        # without LTO (an LTO build's archives hold bitcode), with the same
+        # compiler, runtimes, RTTI and profile, and without the DLL, whose
+        # export annotations make the headers dllimport every symbol. The
+        # package is its own prefix (headers, libraries, CMake package).
+        STATIC_COMPONENTS="LLVMAggressiveInstCombine;LLVMAnalysis;LLVMAsmParser;LLVMAsmPrinter;LLVMBinaryFormat;LLVMBitReader;LLVMBitstreamReader;LLVMBitWriter;LLVMCFGuard;LLVMCGData;LLVMCodeGen;LLVMCodeGenTypes;LLVMCore;LLVMCoroutines;LLVMDebugInfoBTF;LLVMDebugInfoCodeView;LLVMDebugInfoDWARF;LLVMDebugInfoDWARFLowLevel;LLVMDebugInfoGSYM;LLVMDebugInfoMSF;LLVMDebugInfoPDB;LLVMDemangle;LLVMExecutionEngine;LLVMFrontendAtomic;LLVMFrontendDirective;LLVMFrontendHLSL;LLVMFrontendOffloading;LLVMFrontendOpenMP;LLVMGlobalISel;LLVMHipStdPar;LLVMInstCombine;LLVMInstrumentation;LLVMipo;LLVMIRPrinter;LLVMIRReader;LLVMJITLink;LLVMLinker;LLVMMC;LLVMMCA;LLVMMCDisassembler;LLVMMCParser;LLVMObjCARCOpts;LLVMObject;LLVMObjectYAML;LLVMOption;LLVMOrcJIT;LLVMOrcShared;LLVMOrcTargetProcess;LLVMPasses;LLVMProfileData;LLVMRemarks;LLVMRuntimeDyld;LLVMSandboxIR;LLVMScalarOpts;LLVMSelectionDAG;LLVMSupport;LLVMSymbolize;LLVMTarget;LLVMTargetParser;LLVMTextAPI;LLVMTransformUtils;LLVMVectorize;LLVMWindowsDriver;LLVMX86AsmParser;LLVMX86CodeGen;LLVMX86Desc;LLVMX86Disassembler;LLVMX86Info;LLVMX86TargetMCA"
+        mkdir -p "../$BUILDDIR-static"
+        cd "../$BUILDDIR-static"
+        [ -n "$NO_RECONF" ] || rm -rf CMake*
+        cmake \
+            ${CMAKE_GENERATOR+-G} "$CMAKE_GENERATOR" \
+            -DCMAKE_INSTALL_PREFIX="$LLVM_STATIC" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_ENABLE_ASSERTIONS=$ASSERTS \
+            -DLLVM_ENABLE_PROJECTS= \
+            -DLLVM_ENABLE_BINDINGS=OFF \
+            -DLLVM_TARGETS_TO_BUILD="X86" \
+            -DLLVM_ENABLE_RTTI=ON \
+            -DLLVM_INSTALL_TOOLCHAIN_ONLY=OFF \
+            -DLLVM_INCLUDE_TESTS=OFF \
+            -DLLVM_INCLUDE_BENCHMARKS=OFF \
+            -DLLVM_INCLUDE_EXAMPLES=OFF \
+            -DLLVM_BUILD_TOOLS=OFF \
+            -DLLVM_BUILD_UTILS=OFF \
+            ${HOST+-DLLVM_HOST_TRIPLE=$HOST} \
+            ${LLVM_PROFDATA_FILE+-DLLVM_PROFDATA_FILE=$LLVM_PROFDATA_FILE} \
+            $CMAKEFLAGS \
+            -DLLVM_ENABLE_LTO=OFF \
+            -DLLVM_BUILD_LLVM_DYLIB=OFF \
+            -DLLVM_LINK_LLVM_DYLIB=OFF \
+            "-DLLVM_DISTRIBUTION_COMPONENTS=$STATIC_COMPONENTS;llvm-headers;cmake-exports" \
+            ..
+        cmake --build . ${CORES:+-j${CORES}} --target install-distribution
+        cp ../LICENSE.TXT "$LLVM_STATIC"
+        cd "../$BUILDDIR"
     fi
 fi

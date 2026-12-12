@@ -93,9 +93,9 @@ jobs:
           tar -Jxf stage1.tar.xz
           sudo mv stage1 /opt/stage1
           fsim/build.sh windows /opt/stage1 $(pwd)/install/toolchain \
-              $(pwd)/install/llvm-dev --pgo
-          fsim/package.sh install/toolchain install/llvm-dev dist \
-              ${{needs.prepare.outputs.NAME}}
+              $(pwd)/install/llvm-dev $(pwd)/install/llvm-static --pgo
+          fsim/package.sh install/toolchain install/llvm-dev install/llvm-static \
+              dist ${{needs.prepare.outputs.NAME}}
       - uses: actions/upload-artifact@v6
         with:
           name: dist

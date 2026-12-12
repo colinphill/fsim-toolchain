@@ -21,6 +21,13 @@ version fsim requires).
   package, `libLLVM-22.dll` import library), so fsim compiles against exactly
   the `libLLVM-22.dll` it ships. The CMake package exports only the shared
   `LLVM` target.
+- A second, LLVM-only build without LTO produces the static libraries of
+  the LLVM components fsim's code generator links (core, executionengine,
+  native, nativecodegen, object, orcjit, passes, runtimedyld, support,
+  targetparser and their dependencies) with headers and a CMake package of
+  their own, so fsim can link only those instead of loading
+  `libLLVM-22.dll`. The release build's archives would hold ThinLTO bitcode,
+  and its headers declare every LLVM symbol `dllimport`.
 - The native Linux runtimes the stage1 compiler builds for its own use are
   not copied into the Windows toolchain.
 
@@ -30,7 +37,7 @@ to fsim lives under `fsim/` and in `.github/workflows/fsim.yml`.
 
 ## Outputs
 
-`fsim/package.sh` writes three Windows archives with one top-level directory
+`fsim/package.sh` writes four Windows archives with one top-level directory
 each, plus a SHA-256 list:
 
 | Archive | Contents | Used by |
@@ -38,6 +45,7 @@ each, plus a SHA-256 list:
 | `NAME.zip` | The complete toolchain, including BusyBox and GNU make | fsim CI, to build fsim (Tcl's configure step needs `sh` and `make`) |
 | `NAME-llvm-dev.zip` | LLVM headers, CMake package and import library | Extracted over `NAME.zip` for fsim CI's `LLVM_DIR` |
 | `NAME-redist.zip` | `NAME.zip` without BusyBox, GNU make, `widl` and `gendef` | fsim's release archive |
+| `NAME-llvm-static.zip` | `llvm-static/`: headers, static libraries and CMake package of the LLVM components fsim links | Extracted over `NAME.zip`; fsim CI's `LLVM_DIR=NAME/llvm-static/lib/cmake/llvm` |
 
 The redistributable leaves out the build tools licensed under the GPL or
 LGPL. What remains is under LLVM's Apache-2.0 WITH LLVM-exception
@@ -62,7 +70,8 @@ implicit include directory, as it does on Windows, and drops
 shadow libc++'s wrappers. `fsim/test-linux.sh` writes such a file.
 
 Each archive carries `FSIM-TOOLCHAIN.txt` (the overlay uses
-`share/fsim-toolchain/llvm-dev.txt`) naming the fork commit, the upstream
+`share/fsim-toolchain/llvm-dev.txt`, the static package
+`share/fsim-toolchain/llvm-static.txt`) naming the fork commit, the upstream
 tag, and the LLVM and mingw-w64 versions.
 
 ## Building
@@ -80,8 +89,8 @@ ninja-build git curl zip unzip libltdl-dev autoconf-archive`:
 
 ```sh
 fsim/build.sh all /path/to/work          # add --pgo to match releases
-fsim/package.sh /path/to/work/toolchain /path/to/work/llvm-dev dist \
-    fsim-toolchain-local-ucrt-x86_64
+fsim/package.sh /path/to/work/toolchain /path/to/work/llvm-dev \
+    /path/to/work/llvm-static dist fsim-toolchain-local-ucrt-x86_64
 fsim/package-linux.sh /path/to/work/linux dist \
     fsim-toolchain-local-ucrt-x86_64-linux-x86_64
 fsim/test-linux.sh dist fsim-toolchain-local-ucrt-x86_64-linux-x86_64 \

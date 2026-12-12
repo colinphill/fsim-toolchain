@@ -1,6 +1,6 @@
 #!/bin/sh
 #
-# Package a toolchain built by fsim/build.sh into three archives, each with a
+# Package a toolchain built by fsim/build.sh into four archives, each with a
 # single top-level directory NAME so they can be extracted over one another:
 #
 #   NAME.zip            the complete toolchain fsim builds with, including
@@ -9,15 +9,19 @@
 #                       library; extract over NAME.zip to build fsim
 #   NAME-redist.zip     what fsim's release archive bundles: NAME.zip
 #                       without the GPL/LGPL build tools
+#   NAME-llvm-static.zip  NAME/llvm-static: headers, static libraries and
+#                       CMake package of the LLVM components fsim's code
+#                       generator links; extract over NAME.zip and use
+#                       LLVM_DIR=NAME/llvm-static/lib/cmake/llvm
 #
-#   fsim/package.sh TOOLCHAIN LLVM_DEV DIST NAME
+#   fsim/package.sh TOOLCHAIN LLVM_DEV LLVM_STATIC DIST NAME
 #
 # Entries are sorted and carry one fixed timestamp, so repeated packaging of
 # one build is byte-identical; FSIM-TOOLCHAIN.txt records the commit instead.
 
 set -e
 
-if [ $# -ne 4 ]; then
+if [ $# -ne 5 ]; then
     sed -n '/^#   fsim/s/^#   //p' "$0" 1>&2
     exit 1
 fi
@@ -31,9 +35,10 @@ done
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOOLCHAIN="$(cd "$1" && pwd)"
 LLVM_DEV="$(cd "$2" && pwd)"
-mkdir -p "$3"
-DIST="$(cd "$3" && pwd)"
-NAME="$4"
+LLVM_STATIC="$(cd "$3" && pwd)"
+mkdir -p "$4"
+DIST="$(cd "$4" && pwd)"
+NAME="$5"
 # Zip timestamps have no time zone and extractors read them as local time.
 # A recent time such as the commit date would extract hours in the future
 # west of UTC, which makes CMake and Ninja regenerate endlessly, so every
@@ -105,6 +110,20 @@ done
 write_manifest "$stage/FSIM-TOOLCHAIN.txt" redist
 make_zip "$stage" "$DIST/$NAME-redist.zip"
 
+# The static libraries carry no DLL import annotations, so their headers
+# differ from the overlay's: the package is its own prefix.
+stage="$WORK/static/$NAME"
+mkdir -p "$stage/llvm-static"
+cp -a "$LLVM_STATIC/." "$stage/llvm-static"
+for lib in "$stage"/llvm-static/lib/libLLVM*.dll.a "$stage"/llvm-static/bin; do
+    if [ -e "$lib" ]; then
+        echo "llvm-static contains $lib" 1>&2
+        exit 1
+    fi
+done
+write_manifest "$stage/share/fsim-toolchain/llvm-static.txt" llvm-static
+make_zip "$stage" "$DIST/$NAME-llvm-static.zip"
+
 (cd "$DIST" && sha256sum "$NAME.zip" "$NAME-llvm-dev.zip" "$NAME-redist.zip" \
-    > "$NAME.sha256")
+    "$NAME-llvm-static.zip" > "$NAME.sha256")
 cat "$DIST/$NAME.sha256"
