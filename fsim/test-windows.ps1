@@ -1,6 +1,7 @@
 # Verify a packaged fsim toolchain on Windows: the compiler, linker and
 # debugger work, the LLVM overlay builds against the shipped libLLVM with
-# RTTI, and the redistributable omits the GPL/LGPL build tools.
+# RTTI, the static LLVM package links fsim's components without libLLVM, and
+# the redistributable omits the GPL/LGPL build tools.
 param(
   [Parameter(Mandatory = $true)][string]$Dist,
   [Parameter(Mandatory = $true)][string]$Name
@@ -36,6 +37,7 @@ New-Item -ItemType Directory -Path $work | Out-Null
 $build = Join-Path $work "build"
 Expand-Archive (Join-Path $dist "$Name.zip") $build
 Expand-Archive (Join-Path $dist "$Name-llvm-dev.zip") $build -Force
+Expand-Archive (Join-Path $dist "$Name-llvm-static.zip") $build -Force
 $root = Join-Path $build $Name
 $bin = Join-Path $root "bin"
 $env:PATH = "$bin;$env:PATH"
@@ -120,6 +122,61 @@ Run "cmake" @('-S', $cmakeSource, '-B', $cmakeBuild, '-G', 'Ninja',
 Run "cmake" @('--build', $cmakeBuild) | Out-Null
 $consumer = Run "$cmakeBuild/llvm_consumer.exe" @()
 Check ($consumer -match 'llvm=22\.1\.8 value=7 rtti=1') "LLVM consumer printed: $consumer"
+
+# Link the components fsim's code generator uses from the static package:
+# no libLLVM import, RTTI, and an ORC JIT.
+$staticSource = Join-Path $work "llvm-static-consumer"
+New-Item -ItemType Directory -Path $staticSource | Out-Null
+Set-Content -Path "$staticSource/CMakeLists.txt" -Encoding ascii -Value @'
+cmake_minimum_required(VERSION 3.20)
+project(llvm_static_consumer CXX)
+find_package(LLVM 22.1.8 EXACT CONFIG REQUIRED)
+if(TARGET LLVM)
+  message(FATAL_ERROR "the static LLVM package exports the shared LLVM target")
+endif()
+# The components fsim's code generator links.
+llvm_map_components_to_libnames(llvm_libs core executionengine native
+  nativecodegen object orcjit passes runtimedyld support targetparser)
+add_executable(llvm_static_consumer main.cpp)
+target_include_directories(llvm_static_consumer SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+target_compile_features(llvm_static_consumer PRIVATE cxx_std_17)
+target_link_libraries(llvm_static_consumer PRIVATE ${llvm_libs})
+'@
+Set-Content -Path "$staticSource/main.cpp" -Encoding ascii -Value @'
+#include <llvm/Config/llvm-config.h>
+#include <llvm/ExecutionEngine/Orc/LLJIT.h>
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/LLVMContext.h>
+#include <llvm/IR/Type.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Support/raw_ostream.h>
+int main() {
+    llvm::InitializeNativeTarget();
+    llvm::InitializeNativeTargetAsmPrinter();
+    llvm::LLVMContext context;
+    auto* constant = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 7);
+    llvm::raw_ostream* stream = &llvm::outs();
+    auto* file = dynamic_cast<llvm::raw_fd_ostream*>(stream);
+    auto jit = llvm::orc::LLJITBuilder().create();
+    const bool jit_created = static_cast<bool>(jit);
+    if (!jit_created) {
+        llvm::consumeError(jit.takeError());
+    }
+    llvm::outs() << "llvm=" << LLVM_VERSION_STRING
+                 << " value=" << constant->getZExtValue()
+                 << " rtti=" << (file != nullptr) << " jit=" << jit_created << "\n";
+    return constant->getZExtValue() == 7 && file != nullptr ? 0 : 1;
+}
+'@
+$staticBuild = Join-Path $work "llvm-static-consumer-build"
+Run "cmake" @('-S', $staticSource, '-B', $staticBuild, '-G', 'Ninja',
+  "-DCMAKE_CXX_COMPILER=$bin/clang++.exe",
+  "-DLLVM_DIR=$root/llvm-static/lib/cmake/llvm") | Out-Null
+Run "cmake" @('--build', $staticBuild) | Out-Null
+$imports = Run "$bin/llvm-readobj.exe" @('--coff-imports', "$staticBuild/llvm_static_consumer.exe")
+Check (-not ($imports -match 'libLLVM')) "the static LLVM consumer imports libLLVM:`n$imports"
+$static = Run "$staticBuild/llvm_static_consumer.exe" @()
+Check ($static -match 'llvm=22\.1\.8 value=7 rtti=1 jit=1') "static LLVM consumer printed: $static"
 
 # The redistributable is the build toolchain without GPL/LGPL build tools.
 $redist = Join-Path $work "redist"
